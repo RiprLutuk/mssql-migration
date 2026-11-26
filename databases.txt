@@ -1,0 +1,10 @@
+# ==============================================================================
+# SQL Server Migration Scope - Database List
+# ==============================================================================
+# Add one database name per line. Lines starting with '#' are ignored.
+# System databases (master, model, msdb, tempdb) are automatically excluded.
+#
+# Example:
+# BillingDB
+# OrdersDB
+# CustomerPortalDB

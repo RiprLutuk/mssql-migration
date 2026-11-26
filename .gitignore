@@ -1,0 +1,35 @@
+# Environment & credentials
+config.env
+.env
+*.env
+!config.env.example
+*.key
+*.pem
+
+# Local production database lists & internal specs
+databases.prod.txt
+databases.local.txt
+prd.md
+
+# Backups & dumps
+*.bak
+*.trn
+*.dif
+backup/*
+!backup/.gitkeep
+
+# Exported security scripts with password hashes & SIDs
+security/*
+!security/.gitkeep
+
+# Logs and runtime audit evidence
+logs/*
+!logs/.gitkeep
+evidence/*
+!evidence/.gitkeep
+
+# Temporary files and locks
+*.tmp
+*.lock
+*.swp
+*~

@@ -31,6 +31,7 @@ register_temp_file() {
 
 cleanup() {
     local exit_code=$?
+    trap - EXIT ERR INT TERM
     log_debug "Running cleanup handler (exit code: $exit_code)..."
     for tmp in "${TEMP_FILES[@]}"; do
         if [[ -f "$tmp" || -d "$tmp" ]]; then
@@ -81,6 +82,7 @@ load_config() {
             SOURCE_BACKUP_PATH|TARGET_BACKUP_PATH|TARGET_DATA_PATH|TARGET_LOG_PATH|\
             BACKUP_DIR|SECURITY_DIR|EVIDENCE_DIR|LOG_DIR|\
             BACKUP_COMPRESSION|BACKUP_CHECKSUM|ALLOW_REPLACE|TRANSFER_MODE|\
+            RENAME_EXISTING|\
             TRUST_SERVER_CERTIFICATE|ENCRYPT_CONNECTION|ROWCOUNT_MODE|RUN_DBCC_CHECKDB|\
             DEFAULT_DB_FALLBACK|SCP_TARGET_USER|SCP_TARGET_HOST|SCP_TARGET_PATH|SMB_SHARE_PATH|\
             DEBUG_MODE)
@@ -135,12 +137,18 @@ validate_config() {
     BACKUP_COMPRESSION="${BACKUP_COMPRESSION:-YES}"
     BACKUP_CHECKSUM="${BACKUP_CHECKSUM:-YES}"
     ALLOW_REPLACE="${ALLOW_REPLACE:-NO}"
+    RENAME_EXISTING="${RENAME_EXISTING:-NO}"
     TRANSFER_MODE="${TRANSFER_MODE:-manual}"
     TRUST_SERVER_CERTIFICATE="${TRUST_SERVER_CERTIFICATE:-NO}"
     ENCRYPT_CONNECTION="${ENCRYPT_CONNECTION:-YES}"
     ROWCOUNT_MODE="${ROWCOUNT_MODE:-METADATA}"
     RUN_DBCC_CHECKDB="${RUN_DBCC_CHECKDB:-NO}"
     DEFAULT_DB_FALLBACK="${DEFAULT_DB_FALLBACK:-master}"
+
+    if [[ "${TRANSFER_MODE,,}" == "smb" && -z "${SMB_SHARE_PATH:-}" ]]; then
+        log_error "SMB_SHARE_PATH is required when TRANSFER_MODE is smb."
+        errors=$((errors + 1))
+    fi
 
     if ! [[ "$SOURCE_PORT" =~ ^[0-9]+$ ]] || [ "$SOURCE_PORT" -lt 1 ] || [ "$SOURCE_PORT" -gt 65535 ]; then
         log_error "Invalid SOURCE_PORT: $SOURCE_PORT (must be 1-65535)"

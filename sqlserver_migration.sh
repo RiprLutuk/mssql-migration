@@ -133,6 +133,10 @@ Options:
   --dry-run                    Simulate execution without modifying state
   --replace                    Allow database overwrite on target (guarded confirmation)
   --non-interactive            Proceed without interactive confirmation prompts
+
+Config Modes (config.env):
+  ALLOW_REPLACE="YES"          Allow overwrite when paired with --replace
+  RENAME_EXISTING="YES"        Rename existing target DB to <DB>_old_<timestamp> before restore
 HLP
 }
 
@@ -298,7 +302,16 @@ cmd_backup() {
     timestamp="$(date '+%Y%m%d_%H%M%S')"
     local backup_filename="${db}_${timestamp}.bak"
     local remote_backup_file
-    remote_backup_file="$(combine_remote_path "$SOURCE_BACKUP_PATH" "$backup_filename" "$SRC_PATH_SEP")"
+    if [[ "${TRANSFER_MODE,,}" == "smb" ]]; then
+        if [[ -z "${SMB_SHARE_PATH:-}" ]]; then
+            log_error "TRANSFER_MODE=smb requires SMB_SHARE_PATH."
+            return 1
+        fi
+        remote_backup_file="$(combine_remote_path "$SMB_SHARE_PATH" "$backup_filename" "\\")"
+        log_info "SMB backup destination: $remote_backup_file"
+    else
+        remote_backup_file="$(combine_remote_path "$SOURCE_BACKUP_PATH" "$backup_filename" "$SRC_PATH_SEP")"
+    fi
 
     log_info "Remote backup destination: $remote_backup_file"
     run_sql_source -v DatabaseName="$db" \
@@ -425,29 +438,46 @@ cmd_restore() {
     local replace_clause="NO"
     if [[ -n "$existing_id" ]]; then
         log_warn "Database [$db] already exists on TARGET SQL Server (database_id: $existing_id)."
-        if [[ "$FORCE_REPLACE" != "YES" ]]; then
-            log_error "Overwrite not permitted. Re-run with --replace and ensure ALLOW_REPLACE='YES' in config."
-            return 1
-        fi
-        if [[ "${ALLOW_REPLACE^^}" != "YES" ]]; then
-            log_error "ALLOW_REPLACE is set to '$ALLOW_REPLACE' in config.env. Cannot overwrite existing database."
-            return 1
-        fi
-
-        log_warn "ATTENTION: You are about to OVERWRITE existing target database [$db] on $TARGET_HOST!"
-        if [[ "$NON_INTERACTIVE" != "YES" ]]; then
-            printf "${COLOR_RED}Type the database name '%s' to confirm destruction: ${COLOR_RESET}" "$db"
-            local conf_name
-            read -r conf_name
-            if [[ "$conf_name" != "$db" ]]; then
-                log_error "Confirmation mismatch. Aborting restore."
+        if [[ "${RENAME_EXISTING^^}" == "YES" ]]; then
+            local old_db_name="${db}_old_$(date '+%Y%m%d_%H%M%S')"
+            local old_name_exists=""
+            old_name_exists=$(run_sql_target -h -1 -W -Q "SET NOCOUNT ON; SELECT database_id FROM sys.databases WHERE name = N'${old_db_name}';" 2>/dev/null | tr -d '\r\n[:space:]')
+            if [[ -n "$old_name_exists" ]]; then
+                log_error "Cannot safely rename [$db]: generated archive name [$old_db_name] already exists."
                 return 1
             fi
-        fi
 
-        log_warn "Setting target database [$db] to SINGLE_USER WITH ROLLBACK IMMEDIATE..."
-        run_sql_target -Q "ALTER DATABASE [${db}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;" || true
-        replace_clause="YES"
+            log_warn "Renaming existing target database [$db] to [$old_db_name] (no overwrite)..."
+            if ! run_sql_target -Q "ALTER DATABASE [${db}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; ALTER DATABASE [${db}] MODIFY NAME = [${old_db_name}]; ALTER DATABASE [${old_db_name}] SET MULTI_USER;"; then
+                log_error "Could not rename existing target database [$db]; restore aborted."
+                return 1
+            fi
+            log_success "Existing target database preserved as [$old_db_name]."
+        else
+            if [[ "$FORCE_REPLACE" != "YES" ]]; then
+                log_error "Overwrite not permitted. Re-run with --replace and ensure ALLOW_REPLACE='YES' in config."
+                return 1
+            fi
+            if [[ "${ALLOW_REPLACE^^}" != "YES" ]]; then
+                log_error "ALLOW_REPLACE is set to '$ALLOW_REPLACE' in config.env. Cannot overwrite existing database."
+                return 1
+            fi
+
+            log_warn "ATTENTION: You are about to OVERWRITE existing target database [$db] on $TARGET_HOST!"
+            if [[ "$NON_INTERACTIVE" != "YES" ]]; then
+                printf "${COLOR_RED}Type the database name '%s' to confirm destruction: ${COLOR_RESET}" "$db"
+                local conf_name
+                read -r conf_name
+                if [[ "$conf_name" != "$db" ]]; then
+                    log_error "Confirmation mismatch. Aborting restore."
+                    return 1
+                fi
+            fi
+
+            log_warn "Setting target database [$db] to SINGLE_USER WITH ROLLBACK IMMEDIATE..."
+            run_sql_target -Q "ALTER DATABASE [${db}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;" || true
+            replace_clause="YES"
+        fi
     fi
 
     # Discover all logical database files via RESTORE FILELISTONLY
@@ -624,6 +654,7 @@ cmd_validate_all() {
     cmd_validate_logins
     local dbs=()
     mapfile -t dbs < <(read_databases_file)
+    [[ ${#dbs[@]} -gt 0 ]] || { log_error "No databases in scope."; exit 1; }
     for db in "${dbs[@]}"; do
         cmd_validate "$db"
     done
@@ -663,6 +694,7 @@ cmd_migrate_all() {
 
     local dbs=()
     mapfile -t dbs < <(read_databases_file)
+    [[ ${#dbs[@]} -gt 0 ]] || { log_error "No databases in scope."; exit 1; }
     log_info "Databases in scope (${#dbs[@]}): ${dbs[*]}"
 
     cmd_precheck
@@ -704,10 +736,15 @@ cmd_migrate_all() {
 
 cmd_optimize() {
     local db="${1:-ALL}"
+    [[ "$db" == "ALL" ]] || validate_dbname "$db" || return 1
     log_info "Executing post-migration target optimization (Scope: $db)..."
     timer_start
     ensure_discovery "TARGET"
-    run_sql_target -v DatabaseName="$db" -i "${SCRIPT_DIR}/scripts/optimize_target.sql"
+    if ! run_sql_target -v DatabaseName="$db" -i "${SCRIPT_DIR}/scripts/optimize_target.sql" \
+        2>&1 | tee "${EVIDENCE_DIR}/optimize_${db}.txt" ${LOG_FILE:+-a "$LOG_FILE"}; then
+        log_error "Target optimization failed (see ${EVIDENCE_DIR}/optimize_${db}.txt)."
+        return 1
+    fi
     log_success "Target optimization completed in $(timer_stop)."
 }
 

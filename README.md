@@ -348,6 +348,7 @@ sqlserver_migration/
    BACKUP_COMPRESSION="YES"
    BACKUP_CHECKSUM="YES"
    ALLOW_REPLACE="NO"              # Prevents accidental database overwrite unless confirmed
+   RENAME_EXISTING="NO"            # Set YES to preserve existing DB as <DB>_old_<timestamp>
    TRUST_SERVER_CERTIFICATE="YES"
    ENCRYPT_CONNECTION="YES"
    ROWCOUNT_MODE="METADATA"        # METADATA (fast sys.partitions) | EXACT (COUNT_BIG(*))
@@ -381,8 +382,24 @@ sqlserver_migration/
 ### Global Flags
 - `--config <path>`: Use an alternate configuration file (default: `config.env`).
 - `--dry-run`: Simulate full discovery, path relocation, and workflow without modifying Source or Target.
-- `--replace`: Permit restoring over an existing database on Target (requires `ALLOW_REPLACE="YES"` or interactive confirmation).
+- `--replace`: Permit restoring over an existing database on Target (requires `ALLOW_REPLACE="YES"` and confirmation).
 - `--non-interactive`: Run in unattended CI/automation mode without prompts.
+
+### Existing Target Database Cutover
+
+The default is safe: an existing target database is not overwritten. Set one mode explicitly in `config.env`:
+
+```bash
+# Option A: Preserve existing target DB as <DB>_old_<YYYYMMDD_HHMMSS>, then restore
+# In config.env: RENAME_EXISTING="YES"
+./sqlserver_migration.sh migrate-all --non-interactive
+
+# Option B: Overwrite existing target DB (fast cutover)
+# In config.env: ALLOW_REPLACE="YES"
+./sqlserver_migration.sh migrate-all --replace --non-interactive
+```
+
+`RENAME_EXISTING="YES"` renames each existing database to `<DB>_old_<YYYYMMDD_HHMMSS>` before restore. An empty `databases.txt` stops `migrate-all` and `validate-all` instead of reporting a false success. `optimize` logs SQL output to `evidence/optimize_<DB>.txt` and the run log for troubleshooting.
 
 ---
 

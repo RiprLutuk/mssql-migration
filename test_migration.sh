@@ -244,6 +244,9 @@ elif [[ "$args" == *"SELECT database_id"* ]]; then
     printf ""
 elif [[ "$args" == *"restore.sql"* ]]; then
     printf "EXECUTED_MOVE: %s\n" "$args"
+elif [[ "$args" == *"optimize_target.sql"* ]]; then
+    echo "MOCK_OPTIMIZE_ERR: Msg 5069"
+    exit 1
 fi
 MSH
 chmod +x "$MOCK_SCRIPT"
@@ -252,6 +255,16 @@ mock_restore_out=$(MOCK_SQLCMD=1 MOCK_HANDLER="$MOCK_SCRIPT" ./sqlserver_migrati
 assert "[[ \"$mock_restore_out\" =~ \"MOVE N''PrimaryData'' TO N''/var/opt/mssql/data/SalesDB_PrimaryData.mdf''\" ]]" "Mock restore relocates primary .mdf with Linux path separator"
 assert "[[ \"$mock_restore_out\" =~ \"MOVE N''SecondaryData'' TO N''/var/opt/mssql/data/SalesDB_SecondaryData.ndf''\" ]]" "Mock restore relocates secondary .ndf file"
 assert "[[ \"$mock_restore_out\" =~ \"MOVE N''LogFile'' TO N''/var/opt/mssql/log/SalesDB_LogFile.ldf''\" ]]" "Mock restore relocates .ldf log file to discovered log path"
+
+MOCK_DIR=$(mktemp -d)
+cp -r sqlserver_migration.sh lib scripts "$MOCK_DIR"/
+cp "$MOCK_CFG" "$MOCK_DIR/mock.env"
+printf '# empty\n' > "$MOCK_DIR/databases.txt"
+empty_out=$(cd "$MOCK_DIR" && MOCK_SQLCMD=1 ./sqlserver_migration.sh migrate-all --config mock.env --dry-run 2>&1 || true)
+assert "[[ \"$empty_out\" == *'No databases in scope.'* && \"$empty_out\" != *'completed successfully'* ]]" "Empty databases.txt fails fast in migrate-all"
+opt_out=$(cd "$MOCK_DIR" && MOCK_SQLCMD=1 MOCK_HANDLER="$MOCK_SCRIPT" ./sqlserver_migration.sh optimize --config mock.env 2>&1 || true)
+assert "[[ \"$opt_out\" == *'MOCK_OPTIMIZE_ERR'* && -f \"$MOCK_DIR/evidence/optimize_ALL.txt\" ]]" "Optimize captures SQL error to evidence and log"
+rm -rf "$MOCK_DIR"
 
 rm -f "$MOCK_CFG" "$MOCK_SCRIPT"
 printf "Mock restore assertions passed! Total assertions passed: %d\n" "$PASS_COUNT"
